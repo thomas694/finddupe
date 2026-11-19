@@ -51,6 +51,8 @@
 //     fix bug in batch file creation
 // Version 1.39  (c) Nov 2026  thomas694
 //     fix a cosmetic display issue in the progress indicator
+//     fix minor issues with the progress indicator
+//     fix issue when piping the output
 //
 // finddupe is free software: you can redistribute it and/or modify
 // it under the terms of the GNU General Public License as published by
@@ -187,6 +189,8 @@ int IgnorePatternsAlloc;   // Number of allocated ignore patterns
 int IgnorePatternsCount;   // Number of specified ignore patterns
 UINT m_old_code_page;
 BOOL NewConsoleMode;
+BOOL IsConsole;
+HANDLE OutputHandle;
 
 int MyGlob(const TCHAR * Pattern, int FollowReparse, void (*FileFuncParm)(const TCHAR * FileName));
 
@@ -396,13 +400,14 @@ static int EliminateDuplicate(FileData_t ThisFile, FileData_t DupeOf)
 dont_read:
     if (PrintDuplicates){
         if (!HardlinkSearchMode){
-            ClearProgressInd();
             if (!(Hardlinked && SkipLinkedDuplicates)) {
+                ClearProgressInd();
                 _tprintf(TEXT("Duplicate: '%s'\n"), DupeOf.FileName);
                 _tprintf(TEXT("With:      '%s'\n"), ThisFile.FileName);
             }
             if (Hardlinked && !SkipLinkedDuplicates) {
                 // If the files happen to be hardlinked, show that.
+                ClearProgressInd();
                 _tprintf(TEXT("    (hardlinked instances of same file)\n"));
             }
         }
@@ -836,6 +841,76 @@ BOOL OpenTheFile(const TCHAR* FileName, HANDLE* FileHandle)
     return TRUE;
 }
 
+#ifdef UNICODE
+static int GetCpWidth(DWORD cp) {
+    if (cp == 0) return 0;
+    if ((cp >= 0x0300 && cp <= 0x036F) || (cp >= 0x1AB0 && cp <= 0x1AFF) ||
+        (cp >= 0x20D0 && cp <= 0x20FF) || (cp >= 0xFE20 && cp <= 0xFE2F)) {
+        return 0;
+    }
+    // 0x2026 (…) takes 2 columns in legacy cmd under CP 65001
+    if (cp == 0x2026 ||
+        (cp >= 0x1100 && cp <= 0x115F) || (cp >= 0x2E80 && cp <= 0x9FFF) ||
+        (cp >= 0xAC00 && cp <= 0xD7A3) || (cp >= 0xF900 && cp <= 0xFAFF) ||
+        (cp >= 0xFE10 && cp <= 0xFE6F) || (cp >= 0xFF01 && cp <= 0xFF60) ||
+        (cp >= 0xFFE0 && cp <= 0xFFE6) || (cp >= 0x1F300 && cp <= 0x1FAFF) ||
+        (cp >= 0x20000 && cp <= 0x2FFFD)) {
+        return 2;
+    }
+    return 1;
+}
+
+// Appends fitted str (with L"…" if truncated) into dst, returning total visual columns added
+int AppendFittedLine(wchar_t* dst, DWORD dst_cap, DWORD* out_len, const wchar_t* str, int max_cols) {
+    if (max_cols <= 0 || dst_cap == 0) {
+        *out_len = 0;
+        return 0;
+    }
+
+    int cols = 0;
+    DWORD len = 0;
+    int truncated = 0;
+    DWORD cut_len = 0;
+    int cut_cols = 0;
+
+    while (str[len] != L'\0') {
+        DWORD cp = str[len];
+        DWORD step = 1;
+
+        if (cp >= 0xD800 && cp <= 0xDBFF && str[len + 1] >= 0xDC00 && str[len + 1] <= 0xDFFF) {
+            cp = 0x10000 + ((cp - 0xD800) << 10) + (str[len + 1] - 0xDC00);
+            step = 2;
+        }
+
+        int w = GetCpWidth(cp);
+        if (cols + w > max_cols || len + step > dst_cap) {
+            truncated = 1;
+            break;
+        }
+
+        cols += w;
+        len += step;
+
+        if (cols + 2 <= max_cols && len + 1 <= dst_cap) {
+            cut_len = len;
+            cut_cols = cols;
+        }
+    }
+
+    if (truncated && max_cols >= 2 && cut_len + 1 <= dst_cap) {
+        wmemcpy(dst, str, cut_len);
+        dst[cut_len] = L'…';
+        *out_len = cut_len + 1;
+        return cut_cols + 2;
+    }
+    else {
+        wmemcpy(dst, str, len);
+        *out_len = len;
+        return cols;
+    }
+}
+#endif
+
 //--------------------------------------------------------------------------
 // Do selected operations to one file at a time.
 //--------------------------------------------------------------------------
@@ -854,9 +929,9 @@ static void ProcessFile(const TCHAR* FileName)
         CONSOLE_SCREEN_BUFFER_INFO csbi;
         HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
         if (GetConsoleScreenBufferInfo(h, &csbi))
-            winWidth = csbi.srWindow.Right - csbi.srWindow.Left + 1 - 25;
+            winWidth = csbi.srWindow.Right - csbi.srWindow.Left + 1;
         else
-            winWidth = 55;
+            winWidth = 80;
     }
 
     if (MeasureDurations) ticksCompare = GetTickCount();
@@ -879,28 +954,71 @@ static void ProcessFile(const TCHAR* FileName)
         Now = GetTickCount();
         if ((unsigned)(Now-LastPrint) > 200){
             if (ShowProgress){
-                TCHAR* ShowName = (TCHAR*)malloc((winWidth) * sizeof(TCHAR));
-                int l = _tcslen(FileName);
                 #ifdef UNICODE
-                wmemset(ShowName, L'\0', winWidth);
+
+                if (IsConsole) {
+                    wchar_t lineBuf[1024];
+                    DWORD pos = (DWORD)swprintf(lineBuf, 64, L"Scanned %4d files: ", FilesMatched);
+                    int maxNameCols = (winWidth > (int)pos + 1) ? (winWidth - (int)pos - 1) : 0;
+                    DWORD nameLen = 0;
+                    int l = AppendFittedLine(lineBuf + pos, 1024 - pos - 2, &nameLen, FileName, maxNameCols);
+                    pos += nameLen;
+                    if (lastLength > l) {
+                        int pad = lastLength - l;
+                        if (l + pad > maxNameCols) pad = maxNameCols - l;
+                        if (pos + (DWORD)pad < 1024 - 1) {
+                            wmemset(lineBuf + pos, L' ', (size_t)pad);
+                            pos += (DWORD)pad;
+                        }
+                    }
+                    lineBuf[pos++] = L'\r';
+                    lastLength = l;
+                    
+                    DWORD written = 0;
+                    WriteConsoleW(OutputHandle, lineBuf, pos, &written, NULL);
+                } else {
+                    int wLen = _scwprintf(L"Scanned %4d files: %s\n", FilesMatched, FileName);
+                    if (wLen > 0) {
+                        wchar_t* fullLine = (wchar_t*)malloc(((size_t)wLen + 1) * sizeof(wchar_t));
+                        if (fullLine) {
+                            swprintf(fullLine, (size_t)wLen + 1, L"Scanned %4d files: %s\n", FilesMatched, FileName);
+                            int utf8Len = WideCharToMultiByte(CP_UTF8, 0, fullLine, wLen, NULL, 0, NULL, NULL);
+                            if (utf8Len > 0) {
+                                char* utf8Buf = (char*)malloc((size_t)utf8Len);
+                                if (utf8Buf) {
+                                    WideCharToMultiByte(CP_UTF8, 0, fullLine, wLen, utf8Buf, utf8Len, NULL, NULL);
+                                    DWORD written = 0;
+                                    WriteFile(OutputHandle, utf8Buf, (DWORD)utf8Len, &written, NULL);
+                                    free(utf8Buf);
+                                }
+                            }
+                            free(fullLine);
+                        }
+                    }
+                }
+
                 #else
-                memset(ShowName, '\0', winWidth);
-                #endif
-                if (l > winWidth-2) l = winWidth-2;
-                #ifdef UNICODE
-                wmemcpy(ShowName, FileName, l);
-                if (l >= winWidth-2) { wmemcpy(ShowName + winWidth-2, L"…", 1); l++; }
-                if (lastLength > l) wmemset(ShowName + l, L' ', ((size_t)lastLength - l));
-                #else
+
+                int prefixLen = snprintf(NULL, 0, "Scanned %4d files: ", FilesMatched);
+                int maxWidth = (winWidth > prefixLen + 1) ? (winWidth - prefixLen - 1) : 0;
+
+                char* ShowName = (char*)malloc((maxWidth + 5) * sizeof(char));
+                int l = (int)strlen(FileName);
+                memset(ShowName, '\0', maxWidth + 5);
+
+                if (l > maxWidth - 3) l = maxWidth - 3;
                 memcpy(ShowName, FileName, l);
-                if (l >= winWidth-2) memcpy(ShowName + winWidth-2, "…", 1);
-                if (lastLength > l) memcpy(ShowName + l, ' ', (size_t)(lastLength - l));
+                if (l >= maxWidth - 3) { memcpy(ShowName + maxWidth - 3, "...", 3); l += 3; }
+
+                if (lastLength > l) memset(ShowName + l, ' ', (size_t)(lastLength - l));
+                lastLength = l;
+
+                printf("Scanned %4d files: %s\r", FilesMatched, ShowName);
+                free(ShowName);
+
                 #endif
 
-                _tprintf(TEXT("Scanned %4d files: %s\r"), FilesMatched, ShowName);
-                free(ShowName);
                 LastPrint = Now;
-                lastLength = l;
                 ProgressIndicatorVisible = 1;
             }
             fflush(stdout);
@@ -1138,10 +1256,14 @@ int _tmain (int argc, TCHAR **argv)
     _setmode(_fileno(stderr), _O_U16TEXT);
 #endif
 
-    HANDLE hConsole = GetStdHandle(STD_OUTPUT_HANDLE);
-    DWORD mode = 0;
-    GetConsoleMode(hConsole, &mode);
-    NewConsoleMode = SetConsoleMode(hConsole, mode | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+    OutputHandle = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD origMode = 0;
+    IsConsole = GetConsoleMode(OutputHandle, &origMode);
+    if (IsConsole) {
+        NewConsoleMode = SetConsoleMode(OutputHandle, origMode | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+        if (!NewConsoleMode)
+            SetConsoleMode(OutputHandle, origMode | ENABLE_PROCESSED_OUTPUT);
+    }
 
     for (argn = 1; argn < argc; argn++) {
         arg = argv[argn];
@@ -1358,7 +1480,8 @@ int _tmain (int argc, TCHAR **argv)
         _tprintf(TEXT("  %d files could not be opened\n"), DupeStats.CantReadFiles);
     }
 
-    SetConsoleMode(hConsole, mode);
+    if (IsConsole)
+        SetConsoleMode(OutputHandle, origMode);
 
     kh_destroy(hmap, FileDataMap);
 
