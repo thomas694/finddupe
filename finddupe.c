@@ -49,6 +49,8 @@
 //     fix bug in reference path determination
 // Version 1.38  (c) Oct 2026  thomas694
 //     fix bug in batch file creation
+// Version 1.39  (c) Nov 2026  thomas694
+//     fix a cosmetic display issue in the progress indicator
 //
 // finddupe is free software: you can redistribute it and/or modify
 // it under the terms of the GNU General Public License as published by
@@ -64,7 +66,7 @@
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 //--------------------------------------------------------------------------
 
-#define VERSION "1.38"
+#define VERSION "1.39"
 
 #include <locale.h>
 #include <stdio.h>
@@ -887,7 +889,7 @@ static void ProcessFile(const TCHAR* FileName)
                 if (l > winWidth-2) l = winWidth-2;
                 #ifdef UNICODE
                 wmemcpy(ShowName, FileName, l);
-                if (l >= winWidth-2) wmemcpy(ShowName + winWidth-2, L"…", 1);
+                if (l >= winWidth-2) { wmemcpy(ShowName + winWidth-2, L"…", 1); l++; }
                 if (lastLength > l) wmemset(ShowName + l, L' ', ((size_t)lastLength - l));
                 #else
                 memcpy(ShowName, FileName, l);
