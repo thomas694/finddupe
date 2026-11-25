@@ -53,6 +53,7 @@
 //     fix a cosmetic display issue in the progress indicator
 //     fix minor issues with the progress indicator
 //     fix issue when piping the output
+//     fix batch file commands related to hidden/system files
 //
 // finddupe is free software: you can redistribute it and/or modify
 // it under the terms of the GNU General Public License as published by
@@ -343,6 +344,8 @@ static int EliminateDuplicate(FileData_t ThisFile, FileData_t DupeOf)
     int IsError = 0;
     int Hardlinked = 0;
     int IsReadonly;
+    int IsHidden = 0;
+    int IsSystem = 0;
     struct _stat64 FileStat;
     int doCalc1 = 0, doCalc2 = 0;
     XXH64_hash_t chk1 = 0;
@@ -419,6 +422,16 @@ dont_read:
         exit (EXIT_FAILURE);
     }
     IsReadonly = (FileStat.st_mode & S_IWUSR) ? 0 : 1;
+    
+    if (BatchFile) {
+        DWORD attrs = GetFileAttributes(ThisFile.FileName);
+        if (attrs == INVALID_FILE_ATTRIBUTES) {
+            _tprintf(TEXT("Failed to read attributes. Error code: %lu\n"), GetLastError());
+            return 1;
+        }
+        if (attrs & FILE_ATTRIBUTE_HIDDEN) IsHidden = 1;
+        if (attrs & FILE_ATTRIBUTE_SYSTEM) IsSystem = 1;
+    }
 
     if (IsReadonly){
         // Readonly file.
@@ -437,16 +450,18 @@ dont_read:
     if (BatchFile){
         // put command in batch file
         BOOL isSameVolume = IsSameVolume(ThisFile.FileName, DupeOf.FileName);
-        if (DelDuplicates || !Hardlinked && isSameVolume)
-            ftprintf(BatchFile, TEXT("del %s\"%s\"\n"), (IsReadonly ? TEXT("/F ") : TEXT("")),
-                EscapeBatchName(ThisFile.FileName));
+        if (DelDuplicates || !Hardlinked && isSameVolume){
+            ftprintf(BatchFile, TEXT("del %s%s%s\"%s\"\n"), (IsReadonly ? TEXT("/F ") : TEXT("")), (IsHidden ? TEXT("/AH ") : TEXT("")),
+                (IsSystem ? TEXT("/AS ") : TEXT("")), EscapeBatchName(ThisFile.FileName));
+        }
         if (!DelDuplicates){
             if (!Hardlinked && isSameVolume){
                 ftprintf(BatchFile, TEXT("fsutil hardlink create \"%s\" \"%s\"\n"),
                     EscapeBatchName(ThisFile.FileName), EscapeBatchName(DupeOf.FileName));
-                if (IsReadonly){
-                    // If original was readonly, restore that attribute
-                    ftprintf(BatchFile, TEXT("attrib +r \"%s\"\n"), EscapeBatchName(ThisFile.FileName));
+                if (IsReadonly || IsSystem || IsHidden){
+                    // If original was readonly/system/hidden, restore that attribute
+                    ftprintf(BatchFile, TEXT("attrib %s%s%s\"%s\"\n"), (IsReadonly ? TEXT("+r ") : TEXT("")), (IsHidden ? TEXT("+h ") : TEXT("")),
+                        (IsSystem ? TEXT("+s ") : TEXT("")), EscapeBatchName(ThisFile.FileName));
                 }
             }
         }else{
