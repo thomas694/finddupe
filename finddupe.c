@@ -54,6 +54,7 @@
 //     fix minor issues with the progress indicator
 //     fix issue when piping the output
 //     fix batch file commands related to hidden/system files
+//     add new parameters to skip hidden/system files
 //
 // finddupe is free software: you can redistribute it and/or modify
 // it under the terms of the GNU General Public License as published by
@@ -184,6 +185,8 @@ int FollowReparse = 0;     // Whether to follow reparse points (like unix softli
 int MeasureDurations = 0;  // Measure how many ticks the different tasks take
 int SkipLinkedDuplicates = 0; // Skip linked duplicates and show only unlinked ones
 int SameNameOrRelative = 0; // Match only files with same name (1) or additionally relative path (2)
+int SkipHiddenFiles = 0;   // Skip hidden files
+int SkipSystemFiles = 0;   // Skip system files
 
 TCHAR* * IgnorePatterns;   // Patterns of filename to ignore (can be repeated, eg. .bak, .tmp)
 int IgnorePatternsAlloc;   // Number of allocated ignore patterns
@@ -423,7 +426,7 @@ dont_read:
     }
     IsReadonly = (FileStat.st_mode & S_IWUSR) ? 0 : 1;
     
-    if (BatchFile) {
+    if (SkipHiddenFiles || SkipSystemFiles || BatchFile) {
         DWORD attrs = GetFileAttributes(ThisFile.FileName);
         if (attrs == INVALID_FILE_ATTRIBUTES) {
             _tprintf(TEXT("Failed to read attributes. Error code: %lu\n"), GetLastError());
@@ -431,6 +434,14 @@ dont_read:
         }
         if (attrs & FILE_ATTRIBUTE_HIDDEN) IsHidden = 1;
         if (attrs & FILE_ATTRIBUTE_SYSTEM) IsSystem = 1;
+        if (SkipHiddenFiles && IsHidden) {
+            _tprintf(TEXT("Skipping duplicate hidden file '%s'\n"), ThisFile.FileName);
+            return 1;
+        }
+        if (SkipSystemFiles && IsSystem){
+            _tprintf(TEXT("Skipping duplicate system file '%s'\n"), ThisFile.FileName);
+            return 1;
+        }
     }
 
     if (IsReadonly){
@@ -1163,10 +1174,12 @@ static void Usage (void)
            TEXT(" -del            Delete duplicate files\n")
            TEXT(" -v              Verbose\n")
            TEXT(" -sigs           Show signatures calculated based on first 32k for each file\n")
-           TEXT(" -rdonly         Apply to readonly files also (as opposed to skipping them)\n")
+           TEXT(" -rdonly         Apply to readonly files too (skipped by default)\n")
            TEXT(" -z              Do not skip zero length files (they are ignored by default)\n")
            TEXT(" -u              Do not print a warning for files that cannot be read\n")
            TEXT(" -sl             Skip linked duplicates and show only unlinked ones\n")
+           TEXT(" -skh            Skip hidden files (included by default)\n")
+           TEXT(" -sks            Skip system files (included by default)\n")
            TEXT(" -p              Hide progress indicator (useful when redirecting to a file)\n")
            TEXT(" -j              Follow NTFS junctions and reparse points (off by default)\n")
            TEXT(" -sn             Only files with same name are matched\n")
@@ -1286,7 +1299,7 @@ int _tmain (int argc, TCHAR **argv)
         if (indexFirstRef > 0 && (!_tcscmp(arg, TEXT("-bat")) || !_tcscmp(arg, TEXT("-v")) || !_tcscmp(arg, TEXT("-sigs")) || !_tcscmp(arg, TEXT("-hardlink")) ||
             !_tcscmp(arg, TEXT("-del")) || !_tcscmp(arg, TEXT("-rdonly")) || !_tcscmp(arg, TEXT("-listlink")) || !_tcscmp(arg, TEXT("-z")) ||
             !_tcscmp(arg, TEXT("-u")) || !_tcscmp(arg, TEXT("-sl")) || !_tcscmp(arg, TEXT("-p")) || !_tcscmp(arg, TEXT("-j")) || !_tcscmp(arg, TEXT("-ign")) ||
-            !_tcscmp(arg, TEXT("-sn")) || !_tcscmp(arg, TEXT("-sr"))) && argn > indexFirstRef) {
+            !_tcscmp(arg, TEXT("-sn")) || !_tcscmp(arg, TEXT("-sr")) || !_tcscmp(arg, TEXT("-skh")) || !_tcscmp(arg, TEXT("-sks"))) && argn > indexFirstRef) {
             _ftprintf(stderr, TEXT("Wrong order of options!  Use -h for help\n"));
             exit(EXIT_FAILURE);
         }
@@ -1335,6 +1348,10 @@ int _tmain (int argc, TCHAR **argv)
             if (SameNameOrRelative == 0) SameNameOrRelative = 1;
         }else if (!_tcscmp(arg, TEXT("-sr"))) {
             SameNameOrRelative = 2;
+        }else if (!_tcscmp(arg, TEXT("-skh"))) {
+            SkipHiddenFiles = 1;
+        }else if (!_tcscmp(arg, TEXT("-sks"))) {
+            SkipSystemFiles = 1;
         }
         else if (!_tcscmp(arg, TEXT("-ign"))) {
             if (IgnorePatternsCount >= IgnorePatternsAlloc) {
