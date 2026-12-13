@@ -213,9 +213,61 @@ static void CalcHash(XXH64_hash_t* Hash, char * Data, unsigned NumBytes)
 void ClearProgressInd(void)
 {
     if (ProgressIndicatorVisible) {
-        _tprintf(NewConsoleMode ? TEXT("\33[2K\r") : TEXT("                                                                             \r"));
+        _tprintf(NewConsoleMode ? _T("\33[2K\r") : _T("                                                                             \r"));
         ProgressIndicatorVisible = 0;
     }
+}
+
+static int ShowMsg(const char* format, ...)
+{
+    ClearProgressInd();
+
+    va_list args;
+    va_start(args, format);
+
+#ifdef UNICODE
+    // valid conversion for pure ASCII (0x00–0x7F)
+    TCHAR wideFormat[512];
+    size_t i = 0;
+    while (format[i] != '\0' && i < 512 - 1) {
+        wideFormat[i] = (TCHAR)(unsigned char)format[i];
+        i++;
+    }
+    wideFormat[i] = _T('\0');
+
+    int result = _vtprintf(wideFormat, args);
+#else
+    int result = _vtprintf(format, args);
+#endif
+
+    va_end(args);
+    return result;
+}
+
+static int ShowError(const char* format, ...)
+{
+    ClearProgressInd();
+
+    va_list args;
+    va_start(args, format);
+
+#ifdef UNICODE
+    // valid conversion for pure ASCII (0x00–0x7F)
+    TCHAR wideFormat[512];
+    size_t i = 0;
+    while (format[i] != '\0' && i < 512 - 1) {
+        wideFormat[i] = (TCHAR)(unsigned char)format[i];
+        i++;
+    }
+    wideFormat[i] = _T('\0');
+
+    int result = _ftprintf(stderr, wideFormat, args);
+#else
+    int result = _ftprintf(stderr, format, args);
+#endif
+
+    va_end(args);
+    return result;
 }
 
 //--------------------------------------------------------------------------
@@ -271,7 +323,7 @@ static khiter_t kh_put_fn(INT64 filenameHash)
     int ret;
     khint_t k = kh_put(hset, FilenameSet, filenameHash, &ret);
     if (ret == -1) {
-        _ftprintf(stderr, TEXT("error storing new filename entry"));
+        ShowError("error storing new filename entry\n");
         kh_destroy(hset, FilenameSet);
         exit(EXIT_FAILURE);
     }
@@ -300,7 +352,7 @@ static khiter_t kh_put_fd(UINT64 fileSize)
     int ret;
     khint_t k = kh_put(hmap, FileDataMap, fileSize, &ret);
     if (ret == -1) {
-        _ftprintf(stderr, TEXT("error storing new file entry"));
+        ShowError("error storing new file entry\n");
         kh_destroy(hmap, FileDataMap);
         exit(EXIT_FAILURE);
     }
@@ -407,21 +459,19 @@ dont_read:
     if (PrintDuplicates){
         if (!HardlinkSearchMode){
             if (!(Hardlinked && SkipLinkedDuplicates)) {
-                ClearProgressInd();
-                _tprintf(TEXT("Duplicate: '%s'\n"), DupeOf.FileName);
-                _tprintf(TEXT("With:      '%s'\n"), ThisFile.FileName);
+                ShowMsg("Duplicate: '%s'\n", DupeOf.FileName);
+                ShowMsg("With:      '%s'\n", ThisFile.FileName);
             }
             if (Hardlinked && !SkipLinkedDuplicates) {
                 // If the files happen to be hardlinked, show that.
-                ClearProgressInd();
-                _tprintf(TEXT("    (hardlinked instances of same file)\n"));
+                ShowMsg("    (hardlinked instances of same file)\n");
             }
         }
     }
 
     if (_tstat64(ThisFile.FileName, &FileStat) != 0){
         // oops!
-        _ftprintf(stderr, TEXT("stat failed on '%s'\n"), ThisFile.FileName);
+        ShowError("stat failed on '%s'\n", ThisFile.FileName);
         exit (EXIT_FAILURE);
     }
     IsReadonly = (FileStat.st_mode & S_IWUSR) ? 0 : 1;
@@ -429,17 +479,17 @@ dont_read:
     if (SkipHiddenFiles || SkipSystemFiles || BatchFile) {
         DWORD attrs = GetFileAttributes(ThisFile.FileName);
         if (attrs == INVALID_FILE_ATTRIBUTES) {
-            _tprintf(TEXT("Failed to read attributes. Error code: %lu\n"), GetLastError());
+            ShowMsg("Failed to read attributes. Error code: %lu\n", GetLastError());
             return 1;
         }
         if (attrs & FILE_ATTRIBUTE_HIDDEN) IsHidden = 1;
         if (attrs & FILE_ATTRIBUTE_SYSTEM) IsSystem = 1;
         if (SkipHiddenFiles && IsHidden) {
-            _tprintf(TEXT("Skipping duplicate hidden file '%s'\n"), ThisFile.FileName);
+            ShowMsg("Skipping duplicate hidden file '%s'\n", ThisFile.FileName);
             return 1;
         }
         if (SkipSystemFiles && IsSystem){
-            _tprintf(TEXT("Skipping duplicate system file '%s'\n"), ThisFile.FileName);
+            ShowMsg("Skipping duplicate system file '%s'\n", ThisFile.FileName);
             return 1;
         }
     }
@@ -447,8 +497,7 @@ dont_read:
     if (IsReadonly){
         // Readonly file.
         if (!DoReadonly && !Hardlinked){
-            ClearProgressInd();
-            _tprintf(TEXT("Skipping duplicate readonly file '%s'\n"), ThisFile.FileName);
+            ShowMsg("Skipping duplicate readonly file '%s'\n", ThisFile.FileName);
             return 1;
         }
         if (MakeHardLinks || DelDuplicates){
@@ -462,21 +511,21 @@ dont_read:
         // put command in batch file
         BOOL isSameVolume = IsSameVolume(ThisFile.FileName, DupeOf.FileName);
         if (DelDuplicates || !Hardlinked && isSameVolume){
-            ftprintf(BatchFile, TEXT("del %s%s%s\"%s\"\n"), (IsReadonly ? TEXT("/F ") : TEXT("")), (IsHidden ? TEXT("/AH ") : TEXT("")),
-                (IsSystem ? TEXT("/AS ") : TEXT("")), EscapeBatchName(ThisFile.FileName));
+            ftprintf(BatchFile, _T("del %s%s%s\"%s\"\n"), (IsReadonly ? _T("/F ") : _T("")), (IsHidden ? _T("/AH ") : _T("")),
+                (IsSystem ? _T("/AS ") : _T("")), EscapeBatchName(ThisFile.FileName));
         }
         if (!DelDuplicates){
             if (!Hardlinked && isSameVolume){
-                ftprintf(BatchFile, TEXT("fsutil hardlink create \"%s\" \"%s\"\n"),
+                ftprintf(BatchFile, _T("fsutil hardlink create \"%s\" \"%s\"\n"),
                     EscapeBatchName(ThisFile.FileName), EscapeBatchName(DupeOf.FileName));
                 if (IsReadonly || IsSystem || IsHidden){
                     // If original was readonly/system/hidden, restore that attribute
-                    ftprintf(BatchFile, TEXT("attrib %s%s%s\"%s\"\n"), (IsReadonly ? TEXT("+r ") : TEXT("")), (IsHidden ? TEXT("+h ") : TEXT("")),
-                        (IsSystem ? TEXT("+s ") : TEXT("")), EscapeBatchName(ThisFile.FileName));
+                    ftprintf(BatchFile, _T("attrib %s%s%s\"%s\"\n"), (IsReadonly ? _T("+r ") : _T("")), (IsHidden ? _T("+h ") : _T("")),
+                        (IsSystem ? _T("+s ") : _T("")), EscapeBatchName(ThisFile.FileName));
                 }
             }
         }else{
-            ftprintf(BatchFile, TEXT("rem duplicate of \"%s\"\n"), DupeOf.FileName);
+            ftprintf(BatchFile, _T("rem duplicate of \"%s\"\n"), DupeOf.FileName);
         }
 
     }else if (MakeHardLinks || DelDuplicates){
@@ -486,15 +535,13 @@ dont_read:
 
         if (DelDuplicates || MakeHardLinks && isSameVolume)
             if (_tunlink(ThisFile.FileName)){
-                ClearProgressInd();
-                _ftprintf(stderr, TEXT("Delete of '%s' failed\n"), DupeOf.FileName);
+                ShowError("Delete of '%s' failed\n", DupeOf.FileName);
                 exit (EXIT_FAILURE);
             }
         if (MakeHardLinks && isSameVolume){
             if (CreateHardLink(ThisFile.FileName, DupeOf.FileName, NULL) == 0){
                 // Uh-oh.  Better stop before we mess up more stuff!
-                ClearProgressInd();
-                _ftprintf(stderr, TEXT("Create hard link from '%s' to '%s' failed\n"),
+                ShowError("Create hard link from '%s' to '%s' failed\n",
                         DupeOf.FileName, ThisFile.FileName);
                 exit(EXIT_FAILURE);
             }
@@ -510,11 +557,9 @@ dont_read:
             
                 _tutime(ThisFile.FileName, &mtime);
             }
-            ClearProgressInd();
-            _tprintf(TEXT("    Created hardlink\n"));
+            ShowMsg("    Created hardlink\n");
         }else if (DelDuplicates){
-            ClearProgressInd();
-            _tprintf(TEXT("    Deleted duplicate\n"));
+            ShowMsg("    Deleted duplicate\n");
         }
     }
     return 2;
@@ -563,7 +608,7 @@ static int ReadFileAndCalculateHash(TCHAR* fileName, UINT64 fileSize, XXH64_hash
 
     int fd = _open_osfhandle((intptr_t)h, 0);
 
-    File = _tfdopen(fd, TEXT("rb"));
+    File = _tfdopen(fd, _T("rb"));
     if (File == NULL) {
         return 0;
     }
@@ -575,7 +620,7 @@ static int ReadFileAndCalculateHash(TCHAR* fileName, UINT64 fileSize, XXH64_hash
 
     XXH3_state_t* state = XXH3_createState();
     if (state == NULL) {
-        _ftprintf(stderr, TEXT("Out of memory!"));
+        ShowError("Out of memory!\n");
         return 0;
     }
     XXH3_64bits_reset(state);
@@ -619,7 +664,7 @@ static void StoreFileData(FileData_t ThisFile, INT64 filenameHash)
         NumAllocated += UNITS_PER_ALLOCATION;
         FileData = (FileData_t*)malloc(sizeof(FileData_t) * UNITS_PER_ALLOCATION);
         if (FileData == NULL) {
-            _ftprintf(stderr, TEXT("Malloc failure"));
+            ShowError("Malloc failure\n");
             exit(EXIT_FAILURE);
         }
     }
@@ -796,10 +841,10 @@ static void WalkTree(FileData_t *item, FileData_t *linksFirst, int groupLen)
             WalkTree(item->Larger, NULL, 0);
         }
     }
-    _tprintf(TEXT("\nHardlink group, %d of %d hardlinked instances found in search tree:\n"), groupLen + 1, item->NumLinks);
+    ShowMsg("\nHardlink group, %d of %d hardlinked instances found in search tree:\n", groupLen + 1, item->NumLinks);
     t = linksFirst != NULL ? linksFirst : item;
     for (a = 0; a <= groupLen; a++) {
-        _tprintf(TEXT("  \"%s\"\n"), t->FileName);
+        ShowMsg("  \"%s\"\n", t->FileName);
         t = t->Larger;
     }
 
@@ -825,8 +870,7 @@ XXH64_hash_t ReadFileAndCalculateHash32KB(HANDLE FileHandle, const TCHAR* FileNa
     BOOL ret = ReadFile(FileHandle, FileBuffer, BytesToRead, &BytesRead, NULL);
     if (!ret) {
         if (!HideCantReadMessage) {
-            ClearProgressInd();
-            _ftprintf(stderr, TEXT("file read problem on '%s'\n"), FileName);
+            ShowError("file read problem on '%s'\n", FileName);
         }
         CloseHandle(FileHandle);
         return 0;
@@ -839,8 +883,7 @@ XXH64_hash_t ReadFileAndCalculateHash32KB(HANDLE FileHandle, const TCHAR* FileNa
     if (MeasureDurations) { ticksHash = GetTickCount() - ticksHash; totalHash += ticksHash; }
 
     if (PrintFileSigs) {
-        ClearProgressInd();
-        _tprintf(TEXT("%016llx %10llu %s\n"), hash, FileSize, FileName);
+        ShowMsg("%016llx %10llu %s\n", hash, FileSize, FileName);
     }
 
     return hash;
@@ -859,8 +902,7 @@ BOOL OpenTheFile(const TCHAR* FileName, HANDLE* FileHandle)
     cant_read_file:
         DupeStats.CantReadFiles += 1;
         if (!HideCantReadMessage) {
-            ClearProgressInd();
-            _ftprintf(stderr, TEXT("Could not read '%s'\n"), FileName);
+            ShowError("Could not read '%s'\n", FileName);
         }
         return FALSE;
     }
@@ -1083,8 +1125,7 @@ static void ProcessFile(const TCHAR* FileName)
         if (MeasureDurations) { ticksFileInfo = GetTickCount() - ticksFileInfo; totalFileInfo += ticksFileInfo; }
 
         if (Verbose){
-            ClearProgressInd();
-            _tprintf(TEXT("Hardlinked (%d links) node=%08x %08x: %s\n"), FileInfo.nNumberOfLinks, 
+            ShowMsg("Hardlinked (%d links) node=%08x %08x: %s\n", FileInfo.nNumberOfLinks,
                 FileInfo.nFileIndexHigh, FileInfo.nFileIndexLow, FileName);
         }
 
@@ -1094,7 +1135,7 @@ static void ProcessFile(const TCHAR* FileName)
             return;
         }
 
-        //_tprintf(TEXT("    Info:  Index: %08x %08x\n"),FileInfo.nFileIndexHigh, FileInfo.nFileIndexLow);
+        //ShowMsg("    Info:  Index: %08x %08x\n",FileInfo.nFileIndexHigh, FileInfo.nFileIndexLow);
 
         // Use the file index (which is NTFS equivalent of the iNode) instead of the hash.
         ThisFile.FileIndex.Low      = FileInfo.nFileIndexLow;
@@ -1149,7 +1190,7 @@ static void ProcessFile(const TCHAR* FileName)
     CheckDuplicate(Ptr, ThisFile, hash);
 
     if (MeasureDurations) {
-        _tprintf(TEXT("Cmp: %d / %d Print: %d / %d FS: 0 / 0 FI: %d / %d BR: %d / %d Hash: %d / %d BR_F: - / %d Hash_F: - / %d CHK: %d / %d  =  %d\n"),
+        ShowMsg("Cmp: %d / %d Print: %d / %d FS: 0 / 0 FI: %d / %d BR: %d / %d Hash: %d / %d BR_F: - / %d Hash_F: - / %d CHK: %d / %d  =  %d\n",
             ticksCompare, totalCompare, ticksPrint, totalPrint, ticksFileInfo, totalFileInfo, ticksByteRead, totalByteRead, ticksHash, totalHash, 
             totalByteReadF, totalHashF, ticksCheck, totalCheck,
             (totalCompare + totalPrint + totalFileInfo + totalByteRead + totalHash + totalCheck));
@@ -1161,41 +1202,40 @@ static void ProcessFile(const TCHAR* FileName)
 //--------------------------------------------------------------------------
 static void Usage (void)
 {
-    _tprintf(TEXT("finddupe v%s compiled %s\n"), TEXT(VERSION), TEXT(__DATE__));
-    _tprintf(TEXT("an enhanced version by thomas694 (@GH), originally by Matthias Wandel\n"));
-    _tprintf(TEXT("This program comes with ABSOLUTELY NO WARRANTY. This is free software, and you\n"));
-    _tprintf(TEXT("are welcome to redistribute it under certain conditions; view GNU GPLv3 for more.\n\n"));
-    _tprintf(TEXT("Usage: finddupe [options] [-ign <substr> ...] [-ref <filepat> ...] <filepat>...\n"));
-    _tprintf(TEXT("Options:\n")
-           TEXT(" -bat <file.bat> Create batch file with commands to do the hard\n")
-           TEXT("                 linking.  run batch file afterwards to do it\n")
-           TEXT(" -hardlink       Create hardlinks.  Works on NTFS file systems only.\n")
-           TEXT("                 Use with caution!\n")
-           TEXT(" -del            Delete duplicate files\n")
-           TEXT(" -v              Verbose\n")
-           TEXT(" -sigs           Show signatures calculated based on first 32k for each file\n")
-           TEXT(" -rdonly         Apply to readonly files too (skipped by default)\n")
-           TEXT(" -z              Do not skip zero length files (they are ignored by default)\n")
-           TEXT(" -u              Do not print a warning for files that cannot be read\n")
-           TEXT(" -sl             Skip linked duplicates and show only unlinked ones\n")
-           TEXT(" -skh            Skip hidden files (included by default)\n")
-           TEXT(" -sks            Skip system files (included by default)\n")
-           TEXT(" -p              Hide progress indicator (useful when redirecting to a file)\n")
-           TEXT(" -j              Follow NTFS junctions and reparse points (off by default)\n")
-           TEXT(" -sn             Only files with same name are matched\n")
-           TEXT(" -sr             Only files with same relative path (including name) are matched\n")
-           TEXT(" -listlink       hardlink list mode.  Not valid with -del, -bat, -hardlink,\n")
-           TEXT("                 or -rdonly, options\n")
-           TEXT(" -ign <substr>   Ignore file pattern, eg. .bak or .tmp (repeatable)\n")
-           TEXT(" -ref <filepat>  Following file pattern are files that are for reference, NOT to\n")
-           TEXT("                 be eliminated, only used to check duplicates against (repeatable)\n")
-           TEXT(" filepat         Pattern for files.  Examples:\n")
-           TEXT("                  c:\\**        Match everything on drive C\n")
-           TEXT("                  c:\\**\\*.jpg  Match only .jpg files on drive C\n")
-           TEXT("                  **\\foo\\**    Match any path with component foo\n")
-           TEXT("                                from current directory down\n")
-           
-           );
+    _tprintf(_T("finddupe v%s compiled %s\n"), _T(VERSION), _T(__DATE__));
+    _tprintf(_T("an enhanced version by thomas694 (@GH), originally by Matthias Wandel\n")
+             _T("This program comes with ABSOLUTELY NO WARRANTY. This is free software, and you\n")
+             _T("are welcome to redistribute it under certain conditions; view GNU GPLv3 for more.\n\n")
+             _T("Options:\n")
+             _T("Usage: finddupe [options] [-ign <substr> ...] [-ref <filepat> ...] <filepat>...\n")
+             _T(" -bat <file.bat> Create batch file with commands to do the hard\n")
+             _T("                 linking.  run batch file afterwards to do it\n")
+             _T(" -hardlink       Create hardlinks.  Works on NTFS file systems only.\n")
+             _T("                 Use with caution!\n")
+             _T(" -del            Delete duplicate files\n")
+             _T(" -v              Verbose\n")
+             _T(" -sigs           Show signatures calculated based on first 32k for each file\n")
+             _T(" -rdonly         Apply to readonly files too (skipped by default)\n")
+             _T(" -z              Do not skip zero length files (they are ignored by default)\n")
+             _T(" -u              Do not print a warning for files that cannot be read\n")
+             _T(" -sl             Skip linked duplicates and show only unlinked ones\n")
+             _T(" -skh            Skip hidden files (included by default)\n")
+             _T(" -sks            Skip system files (included by default)\n")
+             _T(" -p              Hide progress indicator (useful when redirecting to a file)\n")
+             _T(" -j              Follow NTFS junctions and reparse points (off by default)\n")
+             _T(" -sn             Only files with same name are matched\n")
+             _T(" -sr             Only files with same relative path (including name) are matched\n")
+             _T(" -listlink       hardlink list mode.  Not valid with -del, -bat, -hardlink,\n")
+             _T("                 or -rdonly, options\n")
+             _T(" -ign <substr>   Ignore file pattern, eg. .bak or .tmp (repeatable)\n")
+             _T(" -ref <filepat>  Following file pattern are files that are for reference, NOT to\n")
+             _T("                 be eliminated, only used to check duplicates against (repeatable)\n")
+             _T(" filepat         Pattern for files.  Examples:\n")
+             _T("                  c:\\**\\*.jpg  Match only .jpg files on drive C\n")
+             _T("                  **\\foo\\**    Match any path with component foo\n")
+             _T("                  c:\\**        Match everything on drive C\n")
+             _T("                                from current directory down\n")
+            );
     exit(EXIT_FAILURE);
 }
 
@@ -1211,10 +1251,9 @@ static void CheckFileSystem(TCHAR* path)
     #else
     BOOL ret = GetVolumeInformationA(lpRootPathName, NULL, 0, 0, 0, 0, lpFileSystemNameBuffer, MAX_PATH + 1);
     #endif
-    if (_tcscmp(lpFileSystemNameBuffer, TEXT("NTFS")))
+    if (_tcscmp(lpFileSystemNameBuffer, _T("NTFS")))
     {
-        ClearProgressInd();
-        _ftprintf(stderr, TEXT("finddupe can only make hardlinks on NTFS filesystems\n"));
+        ShowError("finddupe can only make hardlinks on NTFS filesystems\n");
         exit(EXIT_FAILURE);
     }
 }
@@ -1239,8 +1278,7 @@ void CheckFilePattern(TCHAR* filePattern)
 
     if (_tcslen(filePattern) >= 2 && filePattern[0] == '\\' && filePattern[1] == '\\' && (BatchFileName || MakeHardLinks))
     {
-        ClearProgressInd();
-        _ftprintf(stderr, TEXT("Cannot make hardlinks on network shares\n"));
+        ShowError("Cannot make hardlinks on network shares\n");
         exit(EXIT_FAILURE);
     }
 
@@ -1252,8 +1290,7 @@ void CheckFilePattern(TCHAR* filePattern)
     if (DriveUsed == '\0') DriveUsed = Drive;
     if (DriveUsed != Drive){
         if (BatchFileName || MakeHardLinks){
-            ClearProgressInd();
-            _ftprintf(stderr, TEXT("Error: Hardlinking across different drives not possible\n"));
+            ShowError("Error: Hardlinking across different drives not possible\n");
             exit(EXIT_FAILURE);
         }
     }
@@ -1278,7 +1315,7 @@ int _tmain (int argc, TCHAR **argv)
     HardlinkSearchMode = 0;
     Verbose = 0;
 
-    _tsetlocale(LC_CTYPE, TEXT(".UTF8"));
+    _tsetlocale(LC_CTYPE, _T(".UTF8"));
 #ifdef UNICODE
     _setmode(_fileno(stdout), _O_U16TEXT);
     _setmode(_fileno(stderr), _O_U16TEXT);
@@ -1295,12 +1332,12 @@ int _tmain (int argc, TCHAR **argv)
 
     for (argn = 1; argn < argc; argn++) {
         arg = argv[argn];
-        if (indexFirstRef == 0 && !_tcscmp(arg, TEXT("-ref"))) indexFirstRef = argn;
-        if (indexFirstRef > 0 && (!_tcscmp(arg, TEXT("-bat")) || !_tcscmp(arg, TEXT("-v")) || !_tcscmp(arg, TEXT("-sigs")) || !_tcscmp(arg, TEXT("-hardlink")) ||
-            !_tcscmp(arg, TEXT("-del")) || !_tcscmp(arg, TEXT("-rdonly")) || !_tcscmp(arg, TEXT("-listlink")) || !_tcscmp(arg, TEXT("-z")) ||
-            !_tcscmp(arg, TEXT("-u")) || !_tcscmp(arg, TEXT("-sl")) || !_tcscmp(arg, TEXT("-p")) || !_tcscmp(arg, TEXT("-j")) || !_tcscmp(arg, TEXT("-ign")) ||
-            !_tcscmp(arg, TEXT("-sn")) || !_tcscmp(arg, TEXT("-sr")) || !_tcscmp(arg, TEXT("-skh")) || !_tcscmp(arg, TEXT("-sks"))) && argn > indexFirstRef) {
-            _ftprintf(stderr, TEXT("Wrong order of options!  Use -h for help\n"));
+        if (indexFirstRef == 0 && !_tcscmp(arg, _T("-ref"))) indexFirstRef = argn;
+        if (indexFirstRef > 0 && (!_tcscmp(arg, _T("-bat")) || !_tcscmp(arg, _T("-v")) || !_tcscmp(arg, _T("-sigs")) || !_tcscmp(arg, _T("-hardlink")) ||
+            !_tcscmp(arg, _T("-del")) || !_tcscmp(arg, _T("-rdonly")) || !_tcscmp(arg, _T("-listlink")) || !_tcscmp(arg, _T("-z")) ||
+            !_tcscmp(arg, _T("-u")) || !_tcscmp(arg, _T("-sl")) || !_tcscmp(arg, _T("-p")) || !_tcscmp(arg, _T("-j")) || !_tcscmp(arg, _T("-ign")) ||
+            !_tcscmp(arg, _T("-sn")) || !_tcscmp(arg, _T("-sr")) || !_tcscmp(arg, _T("-skh")) || !_tcscmp(arg, _T("-sks"))) && argn > indexFirstRef) {
+            ShowError("Wrong order of options!  Use -h for help.\n");
             exit(EXIT_FAILURE);
         }
     }
@@ -1344,29 +1381,29 @@ int _tmain (int argc, TCHAR **argv)
             ShowProgress = 0;
         }else if (!_tcscmp(arg,TEXT("-j"))){
             FollowReparse = 1;
-        }else if (!_tcscmp(arg, TEXT("-sn"))) {
+        }else if (!_tcscmp(arg, _T("-sn"))) {
             if (SameNameOrRelative == 0) SameNameOrRelative = 1;
-        }else if (!_tcscmp(arg, TEXT("-sr"))) {
+        }else if (!_tcscmp(arg, _T("-sr"))) {
             SameNameOrRelative = 2;
-        }else if (!_tcscmp(arg, TEXT("-skh"))) {
+        }else if (!_tcscmp(arg, _T("-skh"))) {
             SkipHiddenFiles = 1;
-        }else if (!_tcscmp(arg, TEXT("-sks"))) {
+        }else if (!_tcscmp(arg, _T("-sks"))) {
             SkipSystemFiles = 1;
         }
-        else if (!_tcscmp(arg, TEXT("-ign"))) {
+        else if (!_tcscmp(arg, _T("-ign"))) {
             if (IgnorePatternsCount >= IgnorePatternsAlloc) {
                 // Array is full.  Make it bigger
                 IgnorePatternsAlloc = IgnorePatternsAlloc + 4;
                 IgnorePatterns = realloc(IgnorePatterns, sizeof(TCHAR*) * IgnorePatternsAlloc);
                 if (IgnorePatterns == NULL) {
-                    _ftprintf(stderr, TEXT("Malloc failure"));
+                    ShowError("Malloc failure\n");
                     exit(EXIT_FAILURE);
                 }
             };
             TCHAR* substr = _tcsdup(argv[++argn]);
             IgnorePatterns[IgnorePatternsCount++] = substr;
         }else{
-            _tprintf(TEXT("Argument '%s' not understood.  Use -h for help.\n"), arg);
+            ShowError("Argument '%s' not understood.  Use -h for help.\n", arg);
             exit(-1);
         }
     }
@@ -1374,19 +1411,18 @@ int _tmain (int argc, TCHAR **argv)
     if (filePatternStart > 0) argn = filePatternStart;
 
     if (argn > argc){
-        _ftprintf(stderr, TEXT("Missing argument!  Use -h for help\n"));
+        ShowError("Missing argument!  Use -h for help.\n");
         exit(EXIT_FAILURE);
     }
 
     if (argn == argc){
-        _ftprintf(stderr, TEXT("No files to process.   Use -h for help\n"));
+        ShowError("No files to process.  Use -h for help.\n");
         exit(EXIT_FAILURE);
     }
 
     if (HardlinkSearchMode){
         if (BatchFileName || MakeHardLinks || DelDuplicates || DoReadonly){
-            _ftprintf(stderr, TEXT("listlink option is not valid with any other")
-                TEXT(" options other than -v\n"));
+            ShowError("listlink option is not valid with any other options other than -v\n");
             exit(EXIT_FAILURE);
         }
     }
@@ -1395,7 +1431,7 @@ int _tmain (int argc, TCHAR **argv)
     NumAllocated = UNITS_PER_ALLOCATION;
     FileData = (FileData_t*)malloc(sizeof(FileData_t) * NumAllocated);
     if (FileData == NULL){
-        _ftprintf(stderr, TEXT("Malloc failure"));
+        ShowError("Malloc failure\n");
         exit(EXIT_FAILURE);
     }
 
@@ -1403,44 +1439,44 @@ int _tmain (int argc, TCHAR **argv)
     PathAllocated = 2;
     PathData = (PathData_t*) malloc(sizeof(PathData_t) * PathAllocated);
     if (PathData == NULL){
-        _ftprintf(stderr, TEXT("Malloc failure"));
+        ShowError("Malloc failure\n");
         exit(EXIT_FAILURE);
     }
     memset(PathData, 0, sizeof(PathData_t) * PathAllocated);
 
     if (BatchFileName) {
 #ifdef UNICODE
-        BatchFile = _tfopen(BatchFileName, TEXT("wb"));
+        BatchFile = _tfopen(BatchFileName, _T("wb"));
 #else
-        BatchFile = _tfopen(BatchFileName, TEXT("w"));
+        BatchFile = _tfopen(BatchFileName, _T("w"));
 #endif
         if (BatchFile == NULL) {
-            _ftprintf(stderr, TEXT("Unable to open task batch file '%s'\n"), BatchFileName);
+            ShowError("Unable to open task batch file '%s'\n", BatchFileName);
             exit(EXIT_FAILURE);
         }
 #ifdef UNICODE
         unsigned char bom[] = { 0xEF, 0xBB, 0xBF };
         fwrite(bom, sizeof(bom), 1, BatchFile);
         fclose(BatchFile);
-        BatchFile = _tfopen(BatchFileName, TEXT("a"));
+        BatchFile = _tfopen(BatchFileName, _T("a"));
         if (BatchFile == NULL) {
-            _ftprintf(stderr, TEXT("Unable to open task batch file '%s'\n"), BatchFileName);
+            ShowError("Unable to open task batch file '%s'\n", BatchFileName);
             exit(EXIT_FAILURE);
         }
-        _ftprintf(BatchFile, TEXT("\n"));
+        _ftprintf(BatchFile, _T("\n"));
 #endif
-        _ftprintf(BatchFile, TEXT("@echo off\n"));
-        _ftprintf(BatchFile, TEXT("REM Batch file for replacing duplicates with hard links\n"));
-        _ftprintf(BatchFile, TEXT("REM created by finddupe program\n"));
+        _ftprintf(BatchFile, _T("@echo off\n"));
+        _ftprintf(BatchFile, _T("REM Batch file for replacing duplicates with hard links\n"));
+        _ftprintf(BatchFile, _T("REM created by finddupe program\n"));
 #ifdef UNICODE
-        _ftprintf(BatchFile, TEXT("if errorlevel 1 (\n"));
-        _ftprintf(BatchFile, TEXT("  echo.\n"));
-        _ftprintf(BatchFile, TEXT("  echo Set code page to 65001. Rerun script to execute hardlink commands.\n"));
-        _ftprintf(BatchFile, TEXT("  chcp 65001\n"));
-        _ftprintf(BatchFile, TEXT("  exit /b\n"));
-        _ftprintf(BatchFile, TEXT(")\n"));
+        _ftprintf(BatchFile, _T("if errorlevel 1 (\n"));
+        _ftprintf(BatchFile, _T("  echo.\n"));
+        _ftprintf(BatchFile, _T("  echo Set code page to 65001. Rerun script to execute hardlink commands.\n"));
+        _ftprintf(BatchFile, _T("  chcp 65001\n"));
+        _ftprintf(BatchFile, _T("  exit /b\n"));
+        _ftprintf(BatchFile, _T(")\n"));
 #endif
-        _ftprintf(BatchFile, TEXT("chcp 65001\n\n"));
+        _ftprintf(BatchFile, _T("chcp 65001\n\n"));
     }
 
     memset(&DupeStats, 0, sizeof(DupeStats));
@@ -1464,26 +1500,24 @@ int _tmain (int argc, TCHAR **argv)
         MyGlob(argv[argn], FollowReparse, ProcessFile);
 
         if (!FilesMatched){
-            ClearProgressInd();
-            _ftprintf(stderr, TEXT("Error: No files matched '%s'\n"), argv[argn]);
+            ShowError("Error: No files matched '%s'\n", argv[argn]);
         }
     }
 
     kh_destroy(hset, FilenameSet);
 
     if (HardlinkSearchMode){
-        ClearProgressInd();
-        _tprintf(TEXT("\n"));
+        ShowMsg("\n");
         DupeStats.HardlinkGroups = 0;
         // get tree roots for each file size and walk it
         khint_t k;
         for (k = kh_begin(FileDataMap); k != kh_end(FileDataMap); ++k)
             if (kh_exist(FileDataMap, k))
                 WalkTree(kh_value(FileDataMap, k), NULL, 0);
-        _tprintf(TEXT("\nNumber of hardlink groups found: %d\n"), DupeStats.HardlinkGroups);
+        ShowMsg("\nNumber of hardlink groups found: %d\n", DupeStats.HardlinkGroups);
     }else{
         if (DupeStats.TotalFiles == 0){
-            _ftprintf(stderr, TEXT("No files to process\n"));
+            ShowError("No files to process\n");
             return EXIT_FAILURE;
         }
 
@@ -1493,23 +1527,22 @@ int _tmain (int argc, TCHAR **argv)
         }
 
         // Print summary data
-        ClearProgressInd();
         UINT64 totalBytes = ((UINT64)(DupeStats.TotalBytes / 1024) == 0 && DupeStats.TotalBytes > 0) ? 1 : DupeStats.TotalBytes / 1024;
         UINT64 duplicateBytes = ((UINT64)(DupeStats.DuplicateBytes / 1024) == 0 && DupeStats.DuplicateBytes > 0) ? 1 : DupeStats.DuplicateBytes / 1024;
-        _tprintf(TEXT("\n"));
-        _tprintf(TEXT("Files: %8llu kBytes in %5d files\n"), 
+        ShowMsg("\n");
+        ShowMsg("Files: %8llu kBytes in %5d files\n",
                 totalBytes, DupeStats.TotalFiles);
-        _tprintf(TEXT("Dupes: %8llu kBytes in %5d files\n"), 
+        ShowMsg("Dupes: %8llu kBytes in %5d files\n",
                 duplicateBytes, DupeStats.DuplicateFiles);
     }
     if (DupeStats.ZeroLengthFiles){
-        _tprintf(TEXT("  %d files of zero length were skipped\n"), DupeStats.ZeroLengthFiles);
+        ShowMsg("  %d files of zero length were skipped\n", DupeStats.ZeroLengthFiles);
     }
     if (DupeStats.IgnoredFiles) {
-        _tprintf(TEXT("  %d files were ignored\n"), DupeStats.IgnoredFiles);
+        ShowMsg("  %d files were ignored\n", DupeStats.IgnoredFiles);
     }
     if (DupeStats.CantReadFiles){
-        _tprintf(TEXT("  %d files could not be opened\n"), DupeStats.CantReadFiles);
+        ShowMsg("  %d files could not be opened\n", DupeStats.CantReadFiles);
     }
 
     if (IsConsole)

@@ -162,6 +162,7 @@ static void Recurse(const TCHAR * Pattern, int FollowReparse, void (*FileFuncPar
     _tcscpy(PatCopy, Pattern);
 
     #ifdef DEBUGGING
+        ClearProgressInd();
         _tprintf(TEXT("\nCalled with '%s'\n"), Pattern);
     #endif
 
@@ -216,6 +217,7 @@ DoExtraLevel:
     MatchPattern[PatternEnd] = 0;
 
     #ifdef DEBUGGING
+        ClearProgressInd();
         _tprintf(TEXT("Base:%s  Pattern:%s dirs:%d\n"), BasePattern, MatchPattern, MatchDirs);
     #endif
 
@@ -227,7 +229,8 @@ DoExtraLevel:
             PathAllocated = (PathAllocated + 1) & ~(size_t)1;
             PathData = realloc(PathData, sizeof(PathData_t) * PathAllocated);
             if (PathData == NULL){
-                _ftprintf(stderr, TEXT("Malloc failure"));
+                ClearProgressInd();
+                _ftprintf(stderr, TEXT("Malloc failure\n"));
                 exit(EXIT_FAILURE);
             }
             memset(PathData + old, 0, (PathAllocated - old) * sizeof(PathData_t));
@@ -276,7 +279,7 @@ DoExtraLevel:
             FileList[NumHave].Name = malloc((a+1)*sizeof(TCHAR));
             if (FileList[NumHave].Name == NULL){
                 nomem:
-                _tprintf(TEXT("malloc failure\n"));
+                _ftprintf(stderr, TEXT("malloc failure\n"));
                 exit(-1);
             }
             #ifdef UNICODE
@@ -358,8 +361,9 @@ int MyGlob(const TCHAR * Pattern, int FollowReparse, void (*FileFuncParm)(const 
         struct _stat FileStat;
         if (_tstat(PathCopy, &FileStat) != 0){
             // There is no file or directory by that name.
+            ClearProgressInd();
+            _ftprintf(stderr, TEXT("Stat failed\n"));
             return -1;
-            _tprintf(TEXT("Stat failed\n"));
         }
         if (FileStat.st_mode & 040000){
             if (CatPath(PathCopy, PathCopy, TEXT("**"))) {
@@ -393,7 +397,7 @@ int _tmain (int argc, TCHAR **argv)
     PathAllocated = 2;
     PathData = malloc(sizeof(TCHAR*)*PathAllocated);
     if (PathData == NULL){
-        _ftprintf(stderr, TEXT("Malloc failure"));
+        _ftprintf(stderr, TEXT("Malloc failure\n"));
         exit(EXIT_FAILURE);
     }
 
